@@ -318,6 +318,16 @@
             closeApiKeyModal();
             showToast('저장된 API 키가 삭제되었습니다.');
         }
+
+        // IndexedDB 초기화 (대용량 영수증 이미지 영구 보관용)
+        function openImageDB() {
+            return new Promise((resolve, reject) => {
+                const request = indexedDB.open(DB_NAME, 1);
+                request.onupgradeneeded = (e) => {
+                    const db = e.target.result;
+                    if (!db.objectStoreNames.contains(STORE_NAME)) {
+                        db.createObjectStore(STORE_NAME);
+                    }
                 };
                 request.onsuccess = () => resolve(request.result);
                 request.onerror = () => reject(request.error);
