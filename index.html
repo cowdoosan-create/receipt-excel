@@ -444,22 +444,36 @@
             clearTimeout(toastTimer);
             toastTimer = setTimeout(() => {
                 box.classList.add('hidden');
-            }, 3500);
+            }, 4000);
         }
 
         // API 호출 지수 백오프 재시도 함수
-        async function fetchWithRetry(url, options, maxRetries = 4) {
-            let delay = 1000;
+        async function fetchWithRetry(url, options, maxRetries = 3) {
+            let delay = 1500;
             for (let attempt = 0; attempt <= maxRetries; attempt++) {
                 try {
                     const response = await fetch(url, options);
                     if (!response.ok) {
-                        const errText = await response.text();
-                        throw new Error(`HTTP ${response.status}: ${errText}`);
+                        let errMsg = `HTTP ${response.status}`;
+                        try {
+                            const errJson = await response.json();
+                            if (errJson?.error?.message) {
+                                errMsg = errJson.error.message;
+                            }
+                        } catch (_) {}
+                        const error = new Error(errMsg);
+                        error.status = response.status;
+                        // 400(잘못된 키), 403(권한없음), 404(모델없음)는 재시도 불필요
+                        if ([400, 403, 404].includes(response.status)) {
+                            throw error;
+                        }
+                        throw error;
                     }
                     return await response.json();
                 } catch (err) {
-                    if (attempt === maxRetries) throw err;
+                    if ([400, 403, 404].includes(err.status) || attempt === maxRetries) {
+                        throw err;
+                    }
                     await new Promise(res => setTimeout(res, delay));
                     delay *= 2;
                 }
@@ -508,11 +522,10 @@
             });
         }
 
-        // 파일 다중 업로드 처리 (유실 방지 + 병렬 고속 분석)
+        // 파일 다중 업로드 처리 (유실 방지 + 무료 API 속도제한 안전 처리)
         async function handleFiles(fileList) {
             if (!fileList || fileList.length === 0) return;
 
-            // 외부(GitHub Pages 등) 배포 환경에서 API 키 미입력 시 안내
             const isCanvasPreview = window.location.hostname.includes('googleusercontent') || window.location.protocol === 'about:' || window.location.protocol === 'blob:';
             if (!isCanvasPreview && !getActiveApiKey()) {
                 document.getElementById('receiptInput').value = '';
@@ -567,22 +580,23 @@
             let completedCount = 0;
             let successCount = 0;
             let failCount = loadFailCount;
+            let lastErrorReason = '';
             const total = preparedItems.length;
-            const CONCURRENCY = 3;
 
-            async function processSingleItem(item) {
+            // 무료 API 키(RPM 제한)에서도 안정적으로 동작하도록 1장씩 안전 간격으로 순차 처리
+            for (let i = 0; i < preparedItems.length; i++) {
+                const item = preparedItems[i];
+                progressText.textContent = `영수증 AI 판독 중... (${i + 1}/${total}장째)`;
+
                 let extracted = null;
-                for (let attempt = 1; attempt <= 2; attempt++) {
-                    try {
-                        extracted = await analyzeReceiptWithGemini(item.base64Data, item.mimeType, includeCallFee);
-                        break;
-                    } catch (err) {
-                        if (attempt === 2) {
-                            console.error('AI 분석 최종 실패:', item.fileName, err);
-                        } else {
-                            await new Promise(r => setTimeout(r, 1200));
-                        }
-                    }
+                let itemError = '';
+
+                try {
+                    extracted = await analyzeReceiptWithGemini(item.base64Data, item.mimeType, includeCallFee);
+                } catch (err) {
+                    console.error('AI 분석 실패:', item.fileName, err);
+                    itemError = err.message || '알 수 없는 오류';
+                    lastErrorReason = itemError;
                 }
 
                 if (extracted) {
@@ -598,11 +612,14 @@
                     });
                     successCount++;
                 } else {
+                    const shortReason = itemError.includes('API key') ? 'API키 오류' :
+                                        itemError.includes('quota') || itemError.includes('429') ? '호출한도 초과' :
+                                        '인식실패';
                     receiptsData.push({
                         id: item.recordId,
                         date: new Date().toISOString().slice(0, 10),
                         amount: 0,
-                        merchant: `[인식실패-직접입력] ${item.fileName}`,
+                        merchant: `[${shortReason}-직접입력] ${item.fileName}`,
                         category: '기타',
                         previewUrl: item.previewUrl,
                         hasImage: true,
@@ -612,15 +629,14 @@
                 }
 
                 completedCount++;
-                progressText.textContent = `영수증 AI 판독 중... (${completedCount}/${total}장 완료)`;
                 progressCount.textContent = `${completedCount} / ${total}`;
                 progressBar.style.width = `${Math.round((completedCount / total) * 100)}%`;
                 saveAndRender();
-            }
 
-            for (let i = 0; i < preparedItems.length; i += CONCURRENCY) {
-                const batch = preparedItems.slice(i, i + CONCURRENCY);
-                await Promise.all(batch.map(item => processSingleItem(item)));
+                // 다음 사진 요청 전 짧은 대기 (무료 티어 분당 제한 방지)
+                if (i < preparedItems.length - 1) {
+                    await new Promise(r => setTimeout(r, 600));
+                }
             }
 
             progressBar.style.width = '100%';
@@ -632,35 +648,36 @@
             if (failCount === 0) {
                 showToast(`올리신 영수증 ${successCount}건이 모두 엑셀 표에 정리되었습니다!`, 'success');
             } else {
-                showToast(`${successCount}건 성공, ${failCount}건은 표에서 직접 확인해 주세요.`, 'info');
+                const detailHint = lastErrorReason ? ` (사유: ${lastErrorReason.slice(0, 45)})` : '';
+                showToast(`${successCount}건 성공, ${failCount}건 실패${detailHint}`, 'error');
             }
         }
 
-        // Gemini Vision으로 영수증 정보 추출
+        // Gemini Vision으로 영수증 정보 추출 (외부 개인 API 키 호환 공식 모델 gemini-2.5-flash 사용)
         async function analyzeReceiptWithGemini(base64Data, mimeType, includeCallFee) {
-            const apiKey = getActiveApiKey(); // 개인 브라우저에 저장된 API 키 사용 (미리보기에서는 런타임 자동 주입)
-            const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
+            const apiKey = getActiveApiKey();
+            const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
 
             const callFeeInstruction = includeCallFee
                 ? "카카오택시/택시 영수증의 경우 '운행 요금(미터기요금)'과 '부가서비스 요금(블루파트너스 이용료/호출료 등)'이 별도로 표기되어 있으면 두 금액을 합산한 총 결제금액을 추출하세요."
                 : "카카오택시/택시 영수증의 경우 부가서비스 이용료를 제외한 순수 '운행 요금(미터기요금)'만 추출하세요.";
 
-            const prompt = `당신은 한국의 영수증 및 결제 내역(카드 매출전표, 카카오택시 이용 상세, 카드사 승인 알림톡 등)을 정확히 판독하는 회계 전문가입니다.
+            const prompt = `당신은 한국의 영수증 및 결제 내역(카드 매출전표, 카카오택시 이용 상세, 카드사 승인 알림톡/앱 내역 등)을 정확히 판독하는 회계 전문가입니다.
 첨부된 이미지에서 다음 4가지 항목을 추출하여 JSON으로 반환하세요.
 
 1. date (거래일): 'YYYY-MM-DD' 형식으로 통일하세요.
-   - 예: '26.11.13' 또는 '26.10.27'처럼 연도가 2자리면 '2026-11-13', '2026-10-27'로 변환하세요.
+   - 예: '2026.12.04 09:31:17' -> '2026-12-04'
+   - 예: '26.12.03 20:02'처럼 연도가 2자리면 '2026-12-03'으로 변환하세요.
    - 알림톡처럼 연도가 생략된 경우(예: '11/11 17:54') 현재 연도인 '2026-11-11'로 기록하세요.
 2. amount (사용금액): 숫자만 정수로 추출하세요 (쉼표, '원' 제외).
    - ${callFeeInstruction}
-   - 카드 전표에 이용금액(공급가액)과 부가세가 나뉘어 있으면 총 결제된 합계 금액(상단 파란색 큰 금액 등)을 추출하세요.
+   - 카드 전표에 이용금액(공급가액)과 부가세가 나뉘어 있으면 총 결제된 합계 금액(상단 큰 금액 등)을 추출하세요.
 3. merchant (거래처): 상호명, 가맹점명, 또는 택시 정보의 상호/브랜드명을 추출하세요.
-   - 예: '해담 소곱창순대국', '신림정', '개인택시(부산37바6870)', '대흥산업(주) (카카오택시)', '카카오_택시9' 등.
-   - 택시 영수증에서 상호가 없으면 제휴 브랜드나 '카카오택시'로 표기하세요.
+   - 예: '얼룩말식당', '돌고래초장집', '브라운도트 호텔', '카카오T일반택시_0', '한국철도공사(승차권발매)' 등 상단 가맹점명을 그대로 추출하세요.
 4. category (사용목적): 반드시 다음 4가지 중 하나만 선택하세요 -> "식사", "숙박", "교통", "기타"
-   - 음식점, 카페, 베이커리, 주점 등 -> "식사"
+   - 음식점, 식당, 초장집, 카페, 베이커리, 주점 등 -> "식사"
    - 호텔, 모텔, 리조트, 펜션, 에어비앤비 등 -> "숙박"
-   - 택시, KTX, SRT, 기차, 버스, 지하철, 항공, 주유, 톨게이트 등 -> "교통"
+   - 택시, 카카오T, 철도, 코레일, 한국철도공사, KTX, SRT, 기차, 버스, 지하철, 항공, 주유, 톨게이트 등 -> "교통"
    - 그 외 편의점, 마트, 문구, 병원, 약국 등 -> "기타"`;
 
             const payload = {
@@ -910,7 +927,7 @@
 
                 const rows = sorted.map((item, idx) => ({
                     '번호': idx + 1,
-                    '거래일': item.date,
+                    '거래일': (item.date || '').replace(/-/g, ''),
                     '사용금액': Number(item.amount) || 0,
                     '거래처': item.merchant,
                     '사용목적': item.category
@@ -929,7 +946,7 @@
 
                 worksheet['!cols'] = [
                     { wch: 6 },
-                    { wch: 14 },
+                    { wch: 12 },
                     { wch: 15 },
                     { wch: 28 },
                     { wch: 12 }
@@ -939,7 +956,7 @@
                 for (let R = 1; R <= range.e.r; ++R) {
                     const cellAddress = XLSX.utils.encode_cell({ r: R, c: 2 });
                     if (worksheet[cellAddress] && typeof worksheet[cellAddress].v === 'number') {
-                        worksheet[cellAddress].z = '#,##0';
+                        worksheet[cellAddress].z = '0';
                     }
                 }
 
@@ -996,10 +1013,12 @@
 
                     if (base64Data) {
                         const seq = String(idx + 1).padStart(2, '0');
-                        const safeDate = (item.date || '날짜미상').replace(/[^0-9-]/g, '');
+                        const safeDate = (item.date || '날짜미상').replace(/[^0-9]/g, '') || '날짜미상';
+                        // 기존 파일명 구조는 유지하되 한글, 영문, 숫자, 공백을 제외한 모든 특수문자 제거
                         const safeMerchant = (item.merchant || '거래처')
-                            .replace(/[\\/:*?"<>|]/g, '_')
-                            .trim();
+                            .replace(/[^가-힣a-zA-Z0-9\s]/g, '')
+                            .replace(/\s+/g, ' ')
+                            .trim() || '거래처';
                         const amountStr = Number(item.amount || 0).toLocaleString();
                         const imgFileName = `${seq}_${safeDate}_${safeMerchant}_${amountStr}원.jpg`;
 
