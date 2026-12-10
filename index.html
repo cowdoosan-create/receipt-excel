@@ -600,63 +600,44 @@
                 }
 
                 if (extracted) {
-                    receiptsData.push({
-                        id: item.recordId,
-                        date: extracted.date || new Date().toISOString().slice(0, 10),
-                        amount: Number(extracted.amount) || 0,
-                        merchant: extracted.merchant || '미확인 거래처',
-                        category: ['식사', '숙박', '교통', '기타'].includes(extracted.category) ? extracted.category : '기타',
-                        previewUrl: item.previewUrl,
-                        hasImage: true,
-                        fileName: item.fileName
-                    });
-                    successCount++;
-                } else {
-                    const shortReason = itemError.includes('API key') ? 'API키 오류' :
-                                        itemError.includes('quota') || itemError.includes('429') ? '호출한도 초과' :
-                                        '인식실패';
-                    receiptsData.push({
-                        id: item.recordId,
-                        date: new Date().toISOString().slice(0, 10),
-                        amount: 0,
-                        merchant: `[${shortReason}-직접입력] ${item.fileName}`,
-                        category: '기타',
-                        previewUrl: item.previewUrl,
-                        hasImage: true,
-                        fileName: item.fileName
-                    });
-                    failCount++;
+        // Gemini Vision으로 영수증 정보 추출 (최신 활성 모델 자동 탐색 및 폴백 지원)
+        let cachedWorkingModel = null;
+
+        async function getCandidateModels(apiKey) {
+            if (cachedWorkingModel) return [cachedWorkingModel];
+
+            const preferredDefaults = [
+                'gemini-3.8-flash',
+                'gemini-3.5-flash-lite',
+                'gemini-4-hydrogen',
+                'gemini-3-flash-preview'
+            ];
+
+            try {
+                const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`);
+                if (res.ok) {
+                    const data = await res.json();
+                    const available = (data.models || [])
+                        .filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
+                        .map(m => m.name.replace(/^models\//, ''))
+                        .filter(name => /flash|hydrogen/i.test(name) && !/tts|live|image|transcribe|omni|2\.0|2\.5|1\.5/i.test(name));
+
+                    if (available.length > 0) {
+                        // 최신 버전순(예: 4-hydrogen, 3.8-flash, 3.5-flash-lite 등) 우선 정렬
+                        const prioritized = [
+                            ...preferredDefaults.filter(m => available.includes(m)),
+                            ...available.filter(m => !preferredDefaults.includes(m))
+                        ];
+                        return prioritized;
+                    }
                 }
+            } catch (_) {}
 
-                completedCount++;
-                progressCount.textContent = `${completedCount} / ${total}`;
-                progressBar.style.width = `${Math.round((completedCount / total) * 100)}%`;
-                saveAndRender();
-
-                // 다음 사진 요청 전 짧은 대기 (무료 티어 분당 제한 방지)
-                if (i < preparedItems.length - 1) {
-                    await new Promise(r => setTimeout(r, 600));
-                }
-            }
-
-            progressBar.style.width = '100%';
-            setTimeout(() => {
-                progressContainer.classList.add('hidden');
-                progressBar.style.width = '0%';
-            }, 600);
-
-            if (failCount === 0) {
-                showToast(`올리신 영수증 ${successCount}건이 모두 엑셀 표에 정리되었습니다!`, 'success');
-            } else {
-                const detailHint = lastErrorReason ? ` (사유: ${lastErrorReason.slice(0, 45)})` : '';
-                showToast(`${successCount}건 성공, ${failCount}건 실패${detailHint}`, 'error');
-            }
+            return preferredDefaults;
         }
 
-        // Gemini Vision으로 영수증 정보 추출 (외부 개인 API 키 호환 공식 모델 gemini-2.5-flash 사용)
         async function analyzeReceiptWithGemini(base64Data, mimeType, includeCallFee) {
             const apiKey = getActiveApiKey();
-            const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
 
             const callFeeInstruction = includeCallFee
                 ? "카카오택시/택시 영수증의 경우 '운행 요금(미터기요금)'과 '부가서비스 요금(블루파트너스 이용료/호출료 등)'이 별도로 표기되어 있으면 두 금액을 합산한 총 결제금액을 추출하세요."
@@ -714,17 +695,36 @@
                 }
             };
 
-            const result = await fetchWithRetry(apiUrl, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload)
-            });
+            const candidates = await getCandidateModels(apiKey);
+            let lastErr = null;
 
-            const text = result?.candidates?.[0]?.content?.parts?.[0]?.text;
-            if (!text) {
-                throw new Error('영수증 내용을 인식하지 못했습니다.');
+            for (const modelName of candidates) {
+                const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`;
+                try {
+                    const result = await fetchWithRetry(apiUrl, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+
+                    const text = result?.candidates?.[0]?.content?.parts?.[0]?.text;
+                    if (!text) {
+                        throw new Error('영수증 내용을 인식하지 못했습니다.');
+                    }
+                    cachedWorkingModel = modelName;
+                    return JSON.parse(text);
+                } catch (err) {
+                    lastErr = err;
+                    // 모델 미지원(404)이거나 무료 티어 미지원(400/403)인 경우 다음 후보 모델로 자동 전환
+                    if ([400, 403, 404].includes(err.status) && !err.message.includes('API key not valid')) {
+                        cachedWorkingModel = null;
+                        continue;
+                    }
+                    throw err;
+                }
             }
-            return JSON.parse(text);
+
+            throw lastErr || new Error('사용 가능한 Gemini 모델을 찾지 못했습니다.');
         }
 
         // 드래그 앤 드롭 지원 (PC 환경)
