@@ -1,0 +1,1031 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>스마트 영수증 엑셀 변환기</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- SheetJS (엑셀 파일 생성 라이브러리) -->
+    <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+    <!-- JSZip (영수증 이미지 ZIP 압축 라이브러리) -->
+    <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <!-- Google Fonts: Pretendard -->
+    <link rel="stylesheet" as="style" crossorigin href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css" />
+    <style>
+        body {
+            font-family: 'Pretendard', -apple-system, BlinkMacSystemFont, system-ui, Roboto, sans-serif;
+            -webkit-tap-highlight-color: transparent;
+        }
+        .table-container::-webkit-scrollbar {
+            height: 6px;
+        }
+        .table-container::-webkit-scrollbar-thumb {
+            background-color: #cbd5e1;
+            border-radius: 9999px;
+        }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen flex flex-col">
+
+    <!-- 상단 헤더 -->
+    <header class="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-sm">
+        <div class="max-w-4xl mx-auto px-4 py-3.5 flex items-center justify-between">
+            <div class="flex items-center gap-2.5">
+                <div class="bg-blue-600 text-white p-2 rounded-xl shadow-sm">
+                    <i data-lucide="receipt" class="w-5 h-5"></i>
+                </div>
+                <div>
+                    <h1 class="text-lg font-bold text-slate-900 leading-tight">영수증 엑셀 자동화</h1>
+                    <p class="text-xs text-slate-500">갤럭시 · 아이폰 영수증 일괄 인식 및 XLSX 출력</p>
+                </div>
+            </div>
+            <div class="flex items-center gap-2">
+                <button id="apiKeyBtn" onclick="openApiKeyModal()" class="text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 px-3 py-2 rounded-xl transition flex items-center gap-1.5">
+                    <i data-lucide="key-round" class="w-3.5 h-3.5 text-amber-500"></i>
+                    <span id="apiKeyBtnLabel">API 키 설정</span>
+                </button>
+                <button id="clearAllBtn" onclick="confirmClearAll()" class="hidden text-xs font-medium text-rose-600 bg-rose-50 hover:bg-rose-100 px-3 py-2 rounded-xl transition flex items-center gap-1">
+                    <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                    전체 삭제
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- 메인 컨텐츠 -->
+    <main class="flex-1 max-w-4xl w-full mx-auto px-4 py-6 space-y-6">
+
+        <!-- 알림 메시지 배너 -->
+        <div id="toastBox" class="hidden fixed bottom-24 left-1/2 -translate-x-1/2 z-50 w-[90%] max-w-md bg-slate-900/95 text-white px-4 py-3 rounded-2xl shadow-xl backdrop-blur-sm flex items-center gap-3 transition-all duration-300">
+            <i id="toastIcon" data-lucide="info" class="w-5 h-5 text-blue-400 shrink-0"></i>
+            <p id="toastMessage" class="text-sm font-medium flex-1"></p>
+        </div>
+
+        <!-- 업로드 영역 -->
+        <section class="bg-white rounded-3xl p-5 sm:p-7 shadow-sm border border-slate-200/80">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
+                <div>
+                    <h2 class="text-base font-bold text-slate-900">1. 영수증 사진 올리기</h2>
+                    <p class="text-xs text-slate-500 mt-0.5">카카오택시, 카드전표, 알림톡 캡처, 종이 영수증을 여러 장 한 번에 선택하세요.</p>
+                </div>
+                <label class="inline-flex items-center gap-2 text-xs font-medium text-slate-600 bg-slate-100 px-3 py-1.5 rounded-xl cursor-pointer select-none">
+                    <input type="checkbox" id="includeCallFee" checked class="rounded text-blue-600 focus:ring-blue-500 w-4 h-4">
+                    <span>택시 호출료(부가서비스) 합산</span>
+                </label>
+            </div>
+
+            <input type="file" id="receiptInput" accept="image/*" multiple class="hidden" onchange="handleFiles(this.files)">
+
+            <div id="dropZone" onclick="document.getElementById('receiptInput').click()"
+                 class="border-2 border-dashed border-blue-300 hover:border-blue-500 bg-blue-50/40 hover:bg-blue-50/80 active:bg-blue-100/60 rounded-2xl p-6 sm:p-8 text-center cursor-pointer transition-all flex flex-col items-center justify-center gap-3">
+                <div class="w-14 h-14 bg-white rounded-2xl shadow-sm border border-blue-100 flex items-center justify-center text-blue-600">
+                    <i data-lucide="image-plus" class="w-7 h-7"></i>
+                </div>
+                <div>
+                    <p class="text-sm sm:text-base font-bold text-slate-800">여기를 눌러 영수증 사진 선택</p>
+                    <p class="text-xs text-slate-500 mt-1">사진 보관함 · 파일 선택 · 카메라 촬영 지원 (다중 선택 가능)</p>
+                </div>
+                <div class="flex flex-wrap justify-center gap-1.5 mt-1">
+                    <span class="text-[11px] bg-white text-slate-600 px-2.5 py-1 rounded-lg border border-slate-200">JPG / PNG / HEIC</span>
+                    <span class="text-[11px] bg-white text-slate-600 px-2.5 py-1 rounded-lg border border-slate-200">자동 분류(식사/숙박/교통/기타)</span>
+                </div>
+            </div>
+
+            <!-- 진행 상태 바 -->
+            <div id="progressContainer" class="hidden mt-4 bg-blue-50 border border-blue-100 rounded-2xl p-4">
+                <div class="flex items-center justify-between text-xs font-semibold text-blue-800 mb-2">
+                    <span class="flex items-center gap-2">
+                        <svg class="animate-spin h-4 w-4 text-blue-600" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                        </svg>
+                        <span id="progressText">영수증 분석 중...</span>
+                    </span>
+                    <span id="progressCount">0 / 0</span>
+                </div>
+                <div class="w-full bg-blue-200/70 rounded-full h-2 overflow-hidden">
+                    <div id="progressBar" class="bg-blue-600 h-2 rounded-full transition-all duration-300" style="width: 0%"></div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 요약 대시보드 -->
+        <section id="summarySection" class="hidden grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div class="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm">
+                <p class="text-xs text-slate-500 font-medium">총 건수</p>
+                <p id="totalCount" class="text-xl font-extrabold text-slate-900 mt-1">0건</p>
+            </div>
+            <div class="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm">
+                <p class="text-xs text-slate-500 font-medium">총 합계 금액</p>
+                <p id="totalAmount" class="text-xl font-extrabold text-blue-600 mt-1">0원</p>
+            </div>
+            <div class="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm">
+                <p class="text-xs text-slate-500 font-medium">교통 / 숙박</p>
+                <p id="transportStayAmount" class="text-base font-bold text-slate-800 mt-1.5">0원</p>
+            </div>
+            <div class="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-sm">
+                <p class="text-xs text-slate-500 font-medium">식사 / 기타</p>
+                <p id="mealEtcAmount" class="text-base font-bold text-slate-800 mt-1.5">0원</p>
+            </div>
+        </section>
+
+        <!-- 추출 결과 테이블 및 편집 영역 -->
+        <section id="resultSection" class="hidden bg-white rounded-3xl p-5 sm:p-6 shadow-sm border border-slate-200/80 space-y-4">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                    <h2 class="text-base font-bold text-slate-900 flex items-center gap-2">
+                        <span>2. 추출 내역 확인 및 수정</span>
+                        <span class="text-xs font-normal text-slate-500">(셀을 터치해 직접 수정 가능)</span>
+                    </h2>
+                </div>
+                <button onclick="addManualRow()" class="self-start sm:self-auto text-xs font-semibold text-blue-600 bg-blue-50 hover:bg-blue-100 px-3.5 py-2 rounded-xl transition flex items-center gap-1.5">
+                    <i data-lucide="plus" class="w-4 h-4"></i>
+                    수동 행 추가
+                </button>
+            </div>
+
+            <div class="table-container overflow-x-auto rounded-2xl border border-slate-200">
+                <table class="w-full text-left border-collapse min-w-[600px]">
+                    <thead>
+                        <tr class="bg-slate-100/80 text-slate-600 text-xs font-bold border-b border-slate-200">
+                            <th class="py-3 px-3 w-12 text-center">사진</th>
+                            <th class="py-3 px-3 w-32">거래일</th>
+                            <th class="py-3 px-3 w-32 text-right">사용금액(원)</th>
+                            <th class="py-3 px-3 min-w-[140px]">거래처</th>
+                            <th class="py-3 px-3 w-28">사용목적</th>
+                            <th class="py-3 px-2 w-10 text-center">삭제</th>
+                        </tr>
+                    </thead>
+                    <tbody id="receiptTableBody" class="divide-y divide-slate-100 text-sm">
+                        <!-- 동적 렌더링 -->
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <!-- 빈 상태 안내 -->
+        <section id="emptyState" class="text-center py-8 px-4">
+            <div class="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-slate-200/60 text-slate-400 mb-3">
+                <i data-lucide="file-spreadsheet" class="w-6 h-6"></i>
+            </div>
+            <p class="text-sm font-medium text-slate-500">아직 업로드된 영수증이 없습니다.</p>
+            <p class="text-xs text-slate-400 mt-1">위 상자를 눌러 영수증 이미지를 올리면 자동으로 표가 생성됩니다.</p>
+        </section>
+
+    </main>
+
+    <!-- 하단 고정 다운로드 바 -->
+    <footer id="bottomActionBar" class="hidden sticky bottom-0 bg-white/95 backdrop-blur-md border-t border-slate-200 p-3 sm:p-4 z-30 shadow-[0_-4px_12px_rgba(0,0,0,0.04)]">
+        <div class="max-w-4xl mx-auto flex flex-wrap sm:flex-nowrap items-center gap-2 sm:gap-3">
+            <button onclick="document.getElementById('receiptInput').click()" class="px-3.5 py-3.5 rounded-2xl border border-slate-300 bg-white hover:bg-slate-50 active:bg-slate-100 text-slate-700 font-bold text-xs sm:text-sm transition flex items-center justify-center gap-1.5 shrink-0">
+                <i data-lucide="plus-circle" class="w-4 h-4"></i>
+                <span>사진 추가</span>
+            </button>
+            <button onclick="exportImagesToZip()" class="px-3.5 py-3.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-bold text-xs sm:text-sm shadow-md shadow-indigo-600/20 transition flex items-center justify-center gap-1.5 shrink-0">
+                <i data-lucide="folder-archive" class="w-4 h-4"></i>
+                <span>영수증 ZIP</span>
+            </button>
+            <button onclick="exportToExcel()" class="flex-1 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white font-bold text-xs sm:text-base py-3.5 px-4 rounded-2xl shadow-md shadow-emerald-600/20 transition flex items-center justify-center gap-2 min-w-[150px]">
+                <i data-lucide="download" class="w-5 h-5 shrink-0"></i>
+                <span>엑셀(.xlsx) 다운로드</span>
+            </button>
+        </div>
+    </footer>
+
+    <!-- 영수증 원본 미리보기 모달 -->
+    <div id="imageModal" onclick="closeModal()" class="hidden fixed inset-0 bg-black/80 z-50 flex items-center justify-center p-4 backdrop-blur-xs">
+        <div class="relative max-w-lg w-full bg-white rounded-3xl overflow-hidden shadow-2xl" onclick="event.stopPropagation()">
+            <div class="flex items-center justify-between px-4 py-3 border-b border-slate-100">
+                <span id="modalTitle" class="text-sm font-bold text-slate-800 truncate">영수증 원본</span>
+                <button onclick="closeModal()" class="p-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600">
+                    <i data-lucide="x" class="w-4 h-4"></i>
+                </button>
+            </div>
+            <div class="max-h-[75vh] overflow-y-auto bg-slate-900 flex items-center justify-center p-2">
+                <img id="modalImage" src="" alt="영수증 미리보기" class="max-w-full h-auto rounded-xl">
+            </div>
+        </div>
+    </div>
+
+    <!-- 전체 삭제 확인 모달 -->
+    <div id="confirmModal" class="hidden fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4 backdrop-blur-xs">
+        <div class="bg-white rounded-3xl max-w-sm w-full p-6 shadow-xl space-y-4">
+            <div class="flex items-center gap-3 text-rose-600">
+                <div class="p-2.5 bg-rose-50 rounded-2xl">
+                    <i data-lucide="alert-triangle" class="w-6 h-6"></i>
+                </div>
+                <h3 class="text-base font-bold text-slate-900">전체 내역을 삭제할까요?</h3>
+            </div>
+            <p class="text-sm text-slate-600 leading-relaxed">인식된 모든 영수증 목록이 초기화됩니다. 삭제 전 엑셀 파일을 다운로드했는지 확인해 주세요.</p>
+            <div class="flex gap-2.5 pt-2">
+                <button onclick="closeConfirmModal()" class="flex-1 py-3 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-sm transition">취소</button>
+                <button onclick="clearAllData()" class="flex-1 py-3 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-sm transition">삭제하기</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- API 키 설정 모달 (GitHub Pages 등 외부 배포 시 개인 브라우저 전용 저장) -->
+    <div id="apiKeyModal" class="hidden fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4 backdrop-blur-xs" onclick="closeApiKeyModal()">
+        <div class="bg-white rounded-3xl max-w-md w-full p-6 shadow-xl space-y-4" onclick="event.stopPropagation()">
+            <div class="flex items-center justify-between">
+                <div class="flex items-center gap-2.5">
+                    <div class="p-2 bg-amber-50 text-amber-600 rounded-xl">
+                        <i data-lucide="key-round" class="w-5 h-5"></i>
+                    </div>
+                    <h3 class="text-base font-bold text-slate-900">개인 Gemini API 키 설정</h3>
+                </div>
+                <button onclick="closeApiKeyModal()" class="p-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600">
+                    <i data-lucide="x" class="w-4 h-4"></i>
+                </button>
+            </div>
+            <p class="text-xs text-slate-600 leading-relaxed">
+                입력하신 API 키는 외부 서버로 전송되지 않고 <strong>현재 사용 중인 기기의 브라우저에만 안전하게 저장</strong>됩니다.
+            </p>
+            <div class="space-y-1.5">
+                <label class="text-xs font-bold text-slate-700">Google AI Studio API Key</label>
+                <input type="password" id="apiKeyInput" placeholder="AIzaSy..." class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-blue-500 outline-none text-sm font-mono">
+                <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 text-[11px] text-blue-600 hover:underline pt-1">
+                    <span>무료 Gemini API 키 발급받기 (Google AI Studio)</span>
+                    <i data-lucide="external-link" class="w-3 h-3"></i>
+                </a>
+            </div>
+            <div class="flex gap-2 pt-2">
+                <button onclick="clearSavedApiKey()" class="px-3.5 py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold text-xs transition">키 삭제</button>
+                <button onclick="saveApiKey()" class="flex-1 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm transition">브라우저에 저장</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // Lucide 아이콘 초기화
+        lucide.createIcons();
+
+        // 전역 상태
+        let receiptsData = [];
+        const sessionImageMap = new Map();
+        const STORAGE_KEY = 'smart_receipt_records_v2';
+        const API_KEY_STORAGE = 'user_gemini_api_key_v1';
+        const DB_NAME = 'SmartReceiptImageDB';
+        const STORE_NAME = 'images';
+
+        function getActiveApiKey() {
+            return (localStorage.getItem(API_KEY_STORAGE) || '').trim();
+        }
+
+        function updateApiKeyButtonUI() {
+            const hasKey = Boolean(getActiveApiKey());
+            const btn = document.getElementById('apiKeyBtn');
+            const label = document.getElementById('apiKeyBtnLabel');
+            if (!btn || !label) return;
+            if (hasKey) {
+                btn.className = 'text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-3 py-2 rounded-xl transition flex items-center gap-1.5';
+                label.textContent = 'API 키 연결됨';
+            } else {
+                btn.className = 'text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 px-3 py-2 rounded-xl transition flex items-center gap-1.5';
+                label.textContent = 'API 키 설정';
+            }
+        }
+
+        function openApiKeyModal() {
+            document.getElementById('apiKeyInput').value = getActiveApiKey();
+            document.getElementById('apiKeyModal').classList.remove('hidden');
+            lucide.createIcons();
+        }
+
+        function closeApiKeyModal() {
+            document.getElementById('apiKeyModal').classList.add('hidden');
+        }
+
+        function saveApiKey() {
+            const val = document.getElementById('apiKeyInput').value.trim();
+            if (!val) {
+                showToast('API 키를 입력해 주세요.', 'error');
+                return;
+            }
+            localStorage.setItem(API_KEY_STORAGE, val);
+            updateApiKeyButtonUI();
+            closeApiKeyModal();
+            showToast('API 키가 내 브라우저에 안전하게 저장되었습니다.', 'success');
+        }
+
+        function clearSavedApiKey() {
+            localStorage.removeItem(API_KEY_STORAGE);
+            document.getElementById('apiKeyInput').value = '';
+            updateApiKeyButtonUI();
+            closeApiKeyModal();
+            showToast('저장된 API 키가 삭제되었습니다.');
+        }
+                };
+                request.onsuccess = () => resolve(request.result);
+                request.onerror = () => reject(request.error);
+            });
+        }
+
+        async function saveImageToDB(id, base64Data) {
+            try {
+                const db = await openImageDB();
+                return new Promise((resolve) => {
+                    const tx = db.transaction(STORE_NAME, 'readwrite');
+                    tx.objectStore(STORE_NAME).put(base64Data, id);
+                    tx.oncomplete = () => resolve(true);
+                    tx.onerror = () => resolve(false);
+                });
+            } catch (_) {
+                return false;
+            }
+        }
+
+        async function getImageFromDB(id) {
+            try {
+                const db = await openImageDB();
+                return new Promise((resolve) => {
+                    const tx = db.transaction(STORE_NAME, 'readonly');
+                    const req = tx.objectStore(STORE_NAME).get(id);
+                    req.onsuccess = () => resolve(req.result || null);
+                    req.onerror = () => resolve(null);
+                });
+            } catch (_) {
+                return null;
+            }
+        }
+
+        async function deleteImageFromDB(id) {
+            try {
+                const db = await openImageDB();
+                const tx = db.transaction(STORE_NAME, 'readwrite');
+                tx.objectStore(STORE_NAME).delete(id);
+            } catch (_) {}
+        }
+
+        async function clearImageDB() {
+            try {
+                const db = await openImageDB();
+                const tx = db.transaction(STORE_NAME, 'readwrite');
+                tx.objectStore(STORE_NAME).clear();
+            } catch (_) {}
+        }
+
+        // 페이지 로드 시 데이터 복원
+        window.addEventListener('DOMContentLoaded', async () => {
+            updateApiKeyButtonUI();
+            try {
+                const saved = localStorage.getItem(STORAGE_KEY) || localStorage.getItem('smart_receipt_records_v1');
+                if (saved) {
+                    receiptsData = JSON.parse(saved);
+                    for (const item of receiptsData) {
+                        const dbImg = await getImageFromDB(item.id);
+                        if (dbImg) {
+                            sessionImageMap.set(item.id, dbImg);
+                            if (!item.previewUrl) {
+                                item.previewUrl = `data:image/jpeg;base64,${dbImg}`;
+                            }
+                        }
+                    }
+                    renderTable();
+                }
+            } catch (e) {
+                console.warn('저장된 데이터를 불러오지 못했습니다.');
+            }
+        });
+
+        // 데이터 저장 및 UI 갱신
+        function saveAndRender() {
+            try {
+                const metaOnly = receiptsData.map(item => ({
+                    id: item.id,
+                    date: item.date,
+                    amount: item.amount,
+                    merchant: item.merchant,
+                    category: item.category,
+                    hasImage: Boolean(item.hasImage || item.previewUrl || sessionImageMap.has(item.id)),
+                    fileName: item.fileName || ''
+                }));
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(metaOnly));
+            } catch (e) {
+                console.warn('로컬 스토리지 저장 경고:', e);
+            }
+            renderTable();
+        }
+
+        // 토스트 알림 표시
+        let toastTimer = null;
+        function showToast(message, type = 'info') {
+            const box = document.getElementById('toastBox');
+            const msgEl = document.getElementById('toastMessage');
+            const iconEl = document.getElementById('toastIcon');
+
+            msgEl.textContent = message;
+            if (type === 'error') {
+                iconEl.setAttribute('data-lucide', 'alert-circle');
+                iconEl.className = 'w-5 h-5 text-rose-400 shrink-0';
+            } else if (type === 'success') {
+                iconEl.setAttribute('data-lucide', 'check-circle-2');
+                iconEl.className = 'w-5 h-5 text-emerald-400 shrink-0';
+            } else {
+                iconEl.setAttribute('data-lucide', 'info');
+                iconEl.className = 'w-5 h-5 text-blue-400 shrink-0';
+            }
+            lucide.createIcons();
+
+            box.classList.remove('hidden');
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => {
+                box.classList.add('hidden');
+            }, 3500);
+        }
+
+        // API 호출 지수 백오프 재시도 함수
+        async function fetchWithRetry(url, options, maxRetries = 4) {
+            let delay = 1000;
+            for (let attempt = 0; attempt <= maxRetries; attempt++) {
+                try {
+                    const response = await fetch(url, options);
+                    if (!response.ok) {
+                        const errText = await response.text();
+                        throw new Error(`HTTP ${response.status}: ${errText}`);
+                    }
+                    return await response.json();
+                } catch (err) {
+                    if (attempt === maxRetries) throw err;
+                    await new Promise(res => setTimeout(res, delay));
+                    delay *= 2;
+                }
+            }
+        }
+
+        // 이미지 압축 및 썸네일 생성
+        function compressImage(file, maxWidth = 1280, quality = 0.82) {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = (event) => {
+                    const img = new Image();
+                    img.onload = () => {
+                        const canvas = document.createElement('canvas');
+                        let width = img.width;
+                        let height = img.height;
+
+                        if (width > maxWidth) {
+                            height = Math.round((height * maxWidth) / width);
+                            width = maxWidth;
+                        }
+
+                        canvas.width = width;
+                        canvas.height = height;
+                        const ctx = canvas.getContext('2d');
+                        ctx.drawImage(img, 0, 0, width, height);
+
+                        const thumbCanvas = document.createElement('canvas');
+                        const thumbW = 200;
+                        const thumbH = Math.round((img.height * thumbW) / img.width);
+                        thumbCanvas.width = thumbW;
+                        thumbCanvas.height = thumbH;
+                        thumbCanvas.getContext('2d').drawImage(img, 0, 0, thumbW, thumbH);
+
+                        const fullDataUrl = canvas.toDataURL('image/jpeg', quality);
+                        const base64Data = fullDataUrl.split(',')[1];
+                        const previewUrl = thumbCanvas.toDataURL('image/jpeg', 0.7);
+
+                        resolve({ base64Data, previewUrl, mimeType: 'image/jpeg' });
+                    };
+                    img.onerror = () => reject(new Error('이미지를 읽을 수 없습니다.'));
+                    img.src = event.target.result;
+                };
+                reader.onerror = () => reject(new Error('파일 로드 실패'));
+                reader.readAsDataURL(file);
+            });
+        }
+
+        // 파일 다중 업로드 처리 (유실 방지 + 병렬 고속 분석)
+        async function handleFiles(fileList) {
+            if (!fileList || fileList.length === 0) return;
+
+            // 외부(GitHub Pages 등) 배포 환경에서 API 키 미입력 시 안내
+            const isCanvasPreview = window.location.hostname.includes('googleusercontent') || window.location.protocol === 'about:' || window.location.protocol === 'blob:';
+            if (!isCanvasPreview && !getActiveApiKey()) {
+                document.getElementById('receiptInput').value = '';
+                showToast('먼저 상단의 [API 키 설정]을 눌러 Gemini API 키를 등록해 주세요.', 'error');
+                openApiKeyModal();
+                return;
+            }
+
+            const rawFiles = Array.from(fileList);
+            document.getElementById('receiptInput').value = '';
+
+            const includeCallFee = document.getElementById('includeCallFee').checked;
+            const progressContainer = document.getElementById('progressContainer');
+            const progressText = document.getElementById('progressText');
+            const progressCount = document.getElementById('progressCount');
+            const progressBar = document.getElementById('progressBar');
+
+            progressContainer.classList.remove('hidden');
+            progressText.textContent = `${rawFiles.length}장의 사진을 불러오는 중...`;
+            progressCount.textContent = `0 / ${rawFiles.length}`;
+            progressBar.style.width = '5%';
+
+            const preparedItems = [];
+            let loadFailCount = 0;
+
+            for (let i = 0; i < rawFiles.length; i++) {
+                const file = rawFiles[i];
+                try {
+                    const compressed = await compressImage(file);
+                    const recordId = `${Date.now()}-${i}-${Math.random().toString(36).substring(2, 7)}`;
+
+                    sessionImageMap.set(recordId, compressed.base64Data);
+                    await saveImageToDB(recordId, compressed.base64Data);
+
+                    preparedItems.push({
+                        recordId,
+                        fileName: file.name,
+                        ...compressed
+                    });
+                } catch (err) {
+                    console.error('이미지 읽기 오류:', file.name, err);
+                    loadFailCount++;
+                }
+            }
+
+            if (preparedItems.length === 0) {
+                progressContainer.classList.add('hidden');
+                showToast('선택한 사진 파일을 읽을 수 없습니다. 다시 시도해 주세요.', 'error');
+                return;
+            }
+
+            let completedCount = 0;
+            let successCount = 0;
+            let failCount = loadFailCount;
+            const total = preparedItems.length;
+            const CONCURRENCY = 3;
+
+            async function processSingleItem(item) {
+                let extracted = null;
+                for (let attempt = 1; attempt <= 2; attempt++) {
+                    try {
+                        extracted = await analyzeReceiptWithGemini(item.base64Data, item.mimeType, includeCallFee);
+                        break;
+                    } catch (err) {
+                        if (attempt === 2) {
+                            console.error('AI 분석 최종 실패:', item.fileName, err);
+                        } else {
+                            await new Promise(r => setTimeout(r, 1200));
+                        }
+                    }
+                }
+
+                if (extracted) {
+                    receiptsData.push({
+                        id: item.recordId,
+                        date: extracted.date || new Date().toISOString().slice(0, 10),
+                        amount: Number(extracted.amount) || 0,
+                        merchant: extracted.merchant || '미확인 거래처',
+                        category: ['식사', '숙박', '교통', '기타'].includes(extracted.category) ? extracted.category : '기타',
+                        previewUrl: item.previewUrl,
+                        hasImage: true,
+                        fileName: item.fileName
+                    });
+                    successCount++;
+                } else {
+                    receiptsData.push({
+                        id: item.recordId,
+                        date: new Date().toISOString().slice(0, 10),
+                        amount: 0,
+                        merchant: `[인식실패-직접입력] ${item.fileName}`,
+                        category: '기타',
+                        previewUrl: item.previewUrl,
+                        hasImage: true,
+                        fileName: item.fileName
+                    });
+                    failCount++;
+                }
+
+                completedCount++;
+                progressText.textContent = `영수증 AI 판독 중... (${completedCount}/${total}장 완료)`;
+                progressCount.textContent = `${completedCount} / ${total}`;
+                progressBar.style.width = `${Math.round((completedCount / total) * 100)}%`;
+                saveAndRender();
+            }
+
+            for (let i = 0; i < preparedItems.length; i += CONCURRENCY) {
+                const batch = preparedItems.slice(i, i + CONCURRENCY);
+                await Promise.all(batch.map(item => processSingleItem(item)));
+            }
+
+            progressBar.style.width = '100%';
+            setTimeout(() => {
+                progressContainer.classList.add('hidden');
+                progressBar.style.width = '0%';
+            }, 600);
+
+            if (failCount === 0) {
+                showToast(`올리신 영수증 ${successCount}건이 모두 엑셀 표에 정리되었습니다!`, 'success');
+            } else {
+                showToast(`${successCount}건 성공, ${failCount}건은 표에서 직접 확인해 주세요.`, 'info');
+            }
+        }
+
+        // Gemini Vision으로 영수증 정보 추출
+        async function analyzeReceiptWithGemini(base64Data, mimeType, includeCallFee) {
+            const apiKey = getActiveApiKey(); // 개인 브라우저에 저장된 API 키 사용 (미리보기에서는 런타임 자동 주입)
+            const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
+
+            const callFeeInstruction = includeCallFee
+                ? "카카오택시/택시 영수증의 경우 '운행 요금(미터기요금)'과 '부가서비스 요금(블루파트너스 이용료/호출료 등)'이 별도로 표기되어 있으면 두 금액을 합산한 총 결제금액을 추출하세요."
+                : "카카오택시/택시 영수증의 경우 부가서비스 이용료를 제외한 순수 '운행 요금(미터기요금)'만 추출하세요.";
+
+            const prompt = `당신은 한국의 영수증 및 결제 내역(카드 매출전표, 카카오택시 이용 상세, 카드사 승인 알림톡 등)을 정확히 판독하는 회계 전문가입니다.
+첨부된 이미지에서 다음 4가지 항목을 추출하여 JSON으로 반환하세요.
+
+1. date (거래일): 'YYYY-MM-DD' 형식으로 통일하세요.
+   - 예: '26.11.13' 또는 '26.10.27'처럼 연도가 2자리면 '2026-11-13', '2026-10-27'로 변환하세요.
+   - 알림톡처럼 연도가 생략된 경우(예: '11/11 17:54') 현재 연도인 '2026-11-11'로 기록하세요.
+2. amount (사용금액): 숫자만 정수로 추출하세요 (쉼표, '원' 제외).
+   - ${callFeeInstruction}
+   - 카드 전표에 이용금액(공급가액)과 부가세가 나뉘어 있으면 총 결제된 합계 금액(상단 파란색 큰 금액 등)을 추출하세요.
+3. merchant (거래처): 상호명, 가맹점명, 또는 택시 정보의 상호/브랜드명을 추출하세요.
+   - 예: '해담 소곱창순대국', '신림정', '개인택시(부산37바6870)', '대흥산업(주) (카카오택시)', '카카오_택시9' 등.
+   - 택시 영수증에서 상호가 없으면 제휴 브랜드나 '카카오택시'로 표기하세요.
+4. category (사용목적): 반드시 다음 4가지 중 하나만 선택하세요 -> "식사", "숙박", "교통", "기타"
+   - 음식점, 카페, 베이커리, 주점 등 -> "식사"
+   - 호텔, 모텔, 리조트, 펜션, 에어비앤비 등 -> "숙박"
+   - 택시, KTX, SRT, 기차, 버스, 지하철, 항공, 주유, 톨게이트 등 -> "교통"
+   - 그 외 편의점, 마트, 문구, 병원, 약국 등 -> "기타"`;
+
+            const payload = {
+                contents: [
+                    {
+                        role: "user",
+                        parts: [
+                            { text: prompt },
+                            {
+                                inlineData: {
+                                    mimeType: mimeType,
+                                    data: base64Data
+                                }
+                            }
+                        ]
+                    }
+                ],
+                generationConfig: {
+                    responseMimeType: "application/json",
+                    responseSchema: {
+                        type: "OBJECT",
+                        properties: {
+                            date: { type: "STRING", description: "YYYY-MM-DD 형식의 거래일" },
+                            amount: { type: "INTEGER", description: "총 결제 금액 (숫자)" },
+                            merchant: { type: "STRING", description: "거래처 또는 가맹점명" },
+                            category: {
+                                type: "STRING",
+                                enum: ["식사", "숙박", "교통", "기타"],
+                                description: "사용목적 분류"
+                            }
+                        },
+                        required: ["date", "amount", "merchant", "category"]
+                    }
+                }
+            };
+
+            const result = await fetchWithRetry(apiUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+
+            const text = result?.candidates?.[0]?.content?.parts?.[0]?.text;
+            if (!text) {
+                throw new Error('영수증 내용을 인식하지 못했습니다.');
+            }
+            return JSON.parse(text);
+        }
+
+        // 드래그 앤 드롭 지원 (PC 환경)
+        const dropZone = document.getElementById('dropZone');
+        dropZone.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            dropZone.classList.add('border-blue-500', 'bg-blue-100/60');
+        });
+        dropZone.addEventListener('dragleave', () => {
+            dropZone.classList.remove('border-blue-500', 'bg-blue-100/60');
+        });
+        dropZone.addEventListener('drop', (e) => {
+            e.preventDefault();
+            dropZone.classList.remove('border-blue-500', 'bg-blue-100/60');
+            if (e.dataTransfer.files.length > 0) {
+                handleFiles(e.dataTransfer.files);
+            }
+        });
+
+        // 테이블 및 요약 UI 렌더링
+        function renderTable() {
+            const tbody = document.getElementById('receiptTableBody');
+            const summarySection = document.getElementById('summarySection');
+            const resultSection = document.getElementById('resultSection');
+            const bottomBar = document.getElementById('bottomActionBar');
+            const emptyState = document.getElementById('emptyState');
+            const clearAllBtn = document.getElementById('clearAllBtn');
+
+            if (receiptsData.length === 0) {
+                summarySection.classList.add('hidden');
+                resultSection.classList.add('hidden');
+                bottomBar.classList.add('hidden');
+                clearAllBtn.classList.add('hidden');
+                emptyState.classList.remove('hidden');
+                return;
+            }
+
+            summarySection.classList.remove('hidden');
+            resultSection.classList.remove('hidden');
+            bottomBar.classList.remove('hidden');
+            clearAllBtn.classList.remove('hidden');
+            emptyState.classList.add('hidden');
+
+            const sortedData = [...receiptsData].sort((a, b) => a.date.localeCompare(b.date));
+
+            tbody.innerHTML = sortedData.map((item) => {
+                const badgeColor = getCategoryBadgeClass(item.category);
+                const thumbSrc = item.previewUrl || (sessionImageMap.get(item.id) ? `data:image/jpeg;base64,${sessionImageMap.get(item.id)}` : '');
+                return `
+                <tr class="hover:bg-slate-50/80 transition">
+                    <td class="py-2.5 px-3 text-center">
+                        ${thumbSrc
+                            ? `<button onclick="openModal('${item.id}')" class="w-9 h-9 rounded-lg overflow-hidden border border-slate-200 inline-block shadow-2xs hover:scale-105 transition">
+                                 <img src="${thumbSrc}" alt="영수증" class="w-full h-full object-cover">
+                               </button>`
+                            : `<span class="inline-flex items-center justify-center w-9 h-9 rounded-lg bg-slate-100 text-slate-400 text-xs">수동</span>`
+                        }
+                    </td>
+                    <td class="py-2.5 px-2">
+                        <input type="date" value="${escapeHtml(item.date)}"
+                               onchange="updateField('${item.id}', 'date', this.value)"
+                               class="w-full bg-transparent hover:bg-white focus:bg-white border border-transparent focus:border-blue-400 rounded-lg px-2 py-1.5 text-xs sm:text-sm font-medium text-slate-700 outline-none transition">
+                    </td>
+                    <td class="py-2.5 px-2">
+                        <input type="number" value="${item.amount}"
+                               onchange="updateField('${item.id}', 'amount', Number(this.value))"
+                               class="w-full text-right bg-transparent hover:bg-white focus:bg-white border border-transparent focus:border-blue-400 rounded-lg px-2 py-1.5 text-xs sm:text-sm font-bold text-slate-900 outline-none transition">
+                    </td>
+                    <td class="py-2.5 px-2">
+                        <input type="text" value="${escapeHtml(item.merchant)}"
+                               onchange="updateField('${item.id}', 'merchant', this.value)"
+                               class="w-full bg-transparent hover:bg-white focus:bg-white border border-transparent focus:border-blue-400 rounded-lg px-2 py-1.5 text-xs sm:text-sm text-slate-800 outline-none transition">
+                    </td>
+                    <td class="py-2.5 px-2">
+                        <select onchange="updateField('${item.id}', 'category', this.value)"
+                                class="w-full rounded-xl px-2.5 py-1.5 text-xs font-bold border outline-none cursor-pointer transition ${badgeColor}">
+                            <option value="식사" ${item.category === '식사' ? 'selected' : ''}>식사</option>
+                            <option value="숙박" ${item.category === '숙박' ? 'selected' : ''}>숙박</option>
+                            <option value="교통" ${item.category === '교통' ? 'selected' : ''}>교통</option>
+                            <option value="기타" ${item.category === '기타' ? 'selected' : ''}>기타</option>
+                        </select>
+                    </td>
+                    <td class="py-2.5 px-2 text-center">
+                        <button onclick="deleteRow('${item.id}')" class="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition" title="행 삭제">
+                            <i data-lucide="x" class="w-4 h-4"></i>
+                        </button>
+                    </td>
+                </tr>
+                `;
+            }).join('');
+
+            lucide.createIcons();
+            updateSummary();
+        }
+
+        function getCategoryBadgeClass(category) {
+            switch (category) {
+                case '식사': return 'bg-orange-50 text-orange-700 border-orange-200';
+                case '숙박': return 'bg-purple-50 text-purple-700 border-purple-200';
+                case '교통': return 'bg-blue-50 text-blue-700 border-blue-200';
+                default: return 'bg-slate-100 text-slate-700 border-slate-200';
+            }
+        }
+
+        function updateSummary() {
+            const totalCount = receiptsData.length;
+            const totalAmount = receiptsData.reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
+            const transportStay = receiptsData
+                .filter(item => item.category === '교통' || item.category === '숙박')
+                .reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
+            const mealEtc = receiptsData
+                .filter(item => item.category === '식사' || item.category === '기타')
+                .reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
+
+            document.getElementById('totalCount').textContent = `${totalCount}건`;
+            document.getElementById('totalAmount').textContent = `${totalAmount.toLocaleString()}원`;
+            document.getElementById('transportStayAmount').textContent = `${transportStay.toLocaleString()}원`;
+            document.getElementById('mealEtcAmount').textContent = `${mealEtc.toLocaleString()}원`;
+        }
+
+        function updateField(id, field, value) {
+            const target = receiptsData.find(item => item.id === id);
+            if (target) {
+                target[field] = value;
+                saveAndRender();
+            }
+        }
+
+        function deleteRow(id) {
+            receiptsData = receiptsData.filter(item => item.id !== id);
+            sessionImageMap.delete(id);
+            deleteImageFromDB(id);
+            saveAndRender();
+            showToast('항목이 삭제되었습니다.');
+        }
+
+        function addManualRow() {
+            receiptsData.push({
+                id: Date.now() + '-manual',
+                date: new Date().toISOString().slice(0, 10),
+                amount: 0,
+                merchant: '직접 입력',
+                category: '식사',
+                previewUrl: '',
+                hasImage: false
+            });
+            saveAndRender();
+            showToast('새 입력 행이 추가되었습니다.');
+        }
+
+        function confirmClearAll() {
+            document.getElementById('confirmModal').classList.remove('hidden');
+        }
+        function closeConfirmModal() {
+            document.getElementById('confirmModal').classList.add('hidden');
+        }
+        function clearAllData() {
+            receiptsData = [];
+            sessionImageMap.clear();
+            clearImageDB();
+            localStorage.removeItem(STORAGE_KEY);
+            localStorage.removeItem('smart_receipt_records_v1');
+            closeConfirmModal();
+            renderTable();
+            showToast('모든 내역이 초기화되었습니다.');
+        }
+
+        async function openModal(id) {
+            const item = receiptsData.find(r => r.id === id);
+            if (!item) return;
+            const fullBase64 = sessionImageMap.get(id) || await getImageFromDB(id);
+            const src = fullBase64 ? `data:image/jpeg;base64,${fullBase64}` : item.previewUrl;
+            if (!src) return;
+
+            document.getElementById('modalTitle').textContent = `${item.date} · ${item.merchant}`;
+            document.getElementById('modalImage').src = src;
+            document.getElementById('imageModal').classList.remove('hidden');
+        }
+        function closeModal() {
+            document.getElementById('imageModal').classList.add('hidden');
+        }
+
+        function escapeHtml(str) {
+            return String(str)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
+        }
+
+        // 엑셀(.xlsx) 생성 및 다운로드
+        function exportToExcel() {
+            if (receiptsData.length === 0) {
+                showToast('출력할 영수증 데이터가 없습니다.', 'error');
+                return;
+            }
+
+            try {
+                const sorted = [...receiptsData].sort((a, b) => a.date.localeCompare(b.date));
+
+                const rows = sorted.map((item, idx) => ({
+                    '번호': idx + 1,
+                    '거래일': item.date,
+                    '사용금액': Number(item.amount) || 0,
+                    '거래처': item.merchant,
+                    '사용목적': item.category
+                }));
+
+                const totalSum = sorted.reduce((acc, cur) => acc + (Number(cur.amount) || 0), 0);
+                rows.push({
+                    '번호': '',
+                    '거래일': '합계',
+                    '사용금액': totalSum,
+                    '거래처': `총 ${sorted.length}건`,
+                    '사용목적': ''
+                });
+
+                const worksheet = XLSX.utils.json_to_sheet(rows);
+
+                worksheet['!cols'] = [
+                    { wch: 6 },
+                    { wch: 14 },
+                    { wch: 15 },
+                    { wch: 28 },
+                    { wch: 12 }
+                ];
+
+                const range = XLSX.utils.decode_range(worksheet['!ref']);
+                for (let R = 1; R <= range.e.r; ++R) {
+                    const cellAddress = XLSX.utils.encode_cell({ r: R, c: 2 });
+                    if (worksheet[cellAddress] && typeof worksheet[cellAddress].v === 'number') {
+                        worksheet[cellAddress].z = '#,##0';
+                    }
+                }
+
+                const workbook = XLSX.utils.book_new();
+                XLSX.utils.book_append_sheet(workbook, worksheet, '경비정산내역');
+
+                const todayStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+                const fileName = `영수증_정산내역_${todayStr}.xlsx`;
+
+                const wbout = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' });
+                const blob = new Blob([wbout], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+                const url = URL.createObjectURL(blob);
+
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = fileName;
+                document.body.appendChild(a);
+                a.click();
+
+                setTimeout(() => {
+                    document.body.removeChild(a);
+                    URL.revokeObjectURL(url);
+                }, 1000);
+
+                showToast(`'${fileName}' 다운로드가 시작되었습니다!`, 'success');
+            } catch (err) {
+                console.error(err);
+                showToast('엑셀 파일 생성 중 오류가 발생했습니다.', 'error');
+            }
+        }
+
+        // 업로드된 영수증 사진들을 ZIP 파일로 일괄 다운로드
+        async function exportImagesToZip() {
+            if (receiptsData.length === 0) {
+                showToast('압축할 영수증 데이터가 없습니다.', 'error');
+                return;
+            }
+
+            try {
+                const zip = new JSZip();
+                const sorted = [...receiptsData].sort((a, b) => a.date.localeCompare(b.date));
+                let imageCount = 0;
+
+                for (let idx = 0; idx < sorted.length; idx++) {
+                    const item = sorted[idx];
+                    let base64Data = sessionImageMap.get(item.id);
+                    if (!base64Data) {
+                        base64Data = await getImageFromDB(item.id);
+                        if (base64Data) sessionImageMap.set(item.id, base64Data);
+                    }
+                    if (!base64Data && item.previewUrl && item.previewUrl.includes(',')) {
+                        base64Data = item.previewUrl.split(',')[1];
+                    }
+
+                    if (base64Data) {
+                        const seq = String(idx + 1).padStart(2, '0');
+                        const safeDate = (item.date || '날짜미상').replace(/[^0-9-]/g, '');
+                        const safeMerchant = (item.merchant || '거래처')
+                            .replace(/[\\/:*?"<>|]/g, '_')
+                            .trim();
+                        const amountStr = Number(item.amount || 0).toLocaleString();
+                        const imgFileName = `${seq}_${safeDate}_${safeMerchant}_${amountStr}원.jpg`;
+
+                        zip.file(imgFileName, base64Data, { base64: true });
+                        imageCount++;
+                    }
+                }
+
+                if (imageCount === 0) {
+                    showToast('다운로드할 영수증 이미지가 없습니다. (수동 입력 행 제외)', 'error');
+                    return;
+                }
+
+                showToast(`총 ${imageCount}장의 영수증을 ZIP으로 압축 중입니다...`, 'info');
+                const zipBlob = await zip.generateAsync({ type: 'blob' });
+                const todayStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+                const zipFileName = `영수증_증빙사진_${todayStr}.zip`;
+
+                const url = URL.createObjectURL(zipBlob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = zipFileName;
+                document.body.appendChild(a);
+                a.click();
+
+                setTimeout(() => {
+                    document.body.removeChild(a);
+                    URL.revokeObjectURL(url);
+                }, 1000);
+
+                showToast(`총 ${imageCount}장의 영수증이 '${zipFileName}'으로 저장되었습니다!`, 'success');
+            } catch (err) {
+                console.error(err);
+                showToast('ZIP 파일 생성 중 오류가 발생했습니다.', 'error');
+            }
+        }
+    </script>
+</body>
+</html>
