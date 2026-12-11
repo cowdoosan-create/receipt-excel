@@ -1033,7 +1033,7 @@
             }
         }
 
-        // 업로드된 영수증 사진들을 ZIP 파일로 일괄 다운로드
+        // 업로드된 영수증 사진들을 ZIP 파일로 일괄 다운로드 (파일명 콤마 제거)
         async function exportImagesToZip() {
             if (receiptsData.length === 0) {
                 showToast('압축할 영수증 데이터가 없습니다.', 'error');
@@ -1063,7 +1063,7 @@
                             .replace(/[^가-힣a-zA-Z0-9\s]/g, '')
                             .replace(/\s+/g, ' ')
                             .trim() || '거래처';
-                        const amountStr = Number(item.amount || 0).toLocaleString();
+                        const amountStr = String(Math.round(Number(item.amount || 0)));
                         const imgFileName = `${seq}_${safeDate}_${safeMerchant}_${amountStr}원.jpg`;
 
                         zip.file(imgFileName, base64Data, { base64: true });
